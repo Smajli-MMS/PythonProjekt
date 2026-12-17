@@ -1,17 +1,18 @@
 import os
 import sys
 from decimal import Decimal
-from typing import Protocol
+from pathlib import Path
 
 from alpha_vantage import AlphaVantageClient, QuoteError
-from stock_input import parse_input
+from json_store import JsonPurchaseStore
+from portfolio import PriceProvider, PurchaseStore, add_purchase, totals
+from stock_input import parse_input, parse_purchase
 
 
 QUIT_COMMANDS = {"Q", "QUIT", "EXIT"}
 
 
-class PriceProvider(Protocol):
-    def get_current_price(self, ticker: str) -> Decimal: ...
+PORTFOLIO_PATH = Path(__file__).with_name("positions.json")
 
 
 def format_usd(amount: Decimal) -> str:
@@ -31,6 +32,38 @@ def evaluate(text: str, provider: PriceProvider) -> str:
     return f"{entry.ticker}: {format_usd(price)} | Total: {profit:+.2f} USD ({percent:+.2f} %)"
 
 
+def show_portfolio(store: PurchaseStore, provider: PriceProvider) -> None:
+    purchases = store.load()
+    if not purchases:
+        print("Dein Portfolio ist leer. Mit 2 kannst du einen Kauf speichern.")
+        return
+
+    prices = {}
+    tickers = dict.fromkeys(item.position.ticker for item in purchases)
+    for ticker in tickers:
+        try:
+            prices[ticker] = provider.get_current_price(ticker)
+        except QuoteError as error:
+            print(f"{ticker}: {error}", file=sys.stderr)
+
+    for item in purchases:
+        position = item.position
+        purchase = (f"{item.purchased} | {position.quantity}x{position.ticker} "
+                    f"@ {format_usd(position.purchase_price)}")
+        price = prices.get(position.ticker)
+        if price is None:
+            print(f"{purchase} | Kurs fehlt")
+            continue
+        profit, percent = position.earnings(price)
+        print(f"{purchase} | Kurs {format_usd(price)} | {profit:+.2f} USD ({percent:+.2f} %)")
+
+    if len(prices) == len(tickers):
+        profit, percent = totals(purchases, prices)
+        print(f"Gesamt: {profit:+.2f} USD ({percent:+.2f} %)")
+    else:
+        print("Gesamtergebnis nicht verfügbar, da Kurse fehlen.")
+
+
 def main() -> int:
     key = os.environ.get("ALPHA_VANTAGE_API_KEY", "").strip()
     if not key:
@@ -38,21 +71,37 @@ def main() -> int:
         return 1
 
     client = AlphaVantageClient(key)
-    print("Beenden mit q.")
+    store = JsonPurchaseStore(PORTFOLIO_PATH)
     while True:
         try:
-            text = input("USD-Aktie oder Position (z. B. NVDA oder 10xNVDA@80.2): ").strip()
+            print("\n1 Kurs oder Gewinn abfragen | 2 Position hinzufügen | 3 Portfolio | q Ende")
+            text = input("Auswahl oder direkte Eingabe: ").strip()
+            adding = text == "2" or text.lower().startswith("add ")
+            if text == "3":
+                show_portfolio(store, client)
+                continue
+            if text == "1":
+                text = input("Aktie oder Position (NVDA oder 10xNVDA@80.2): ").strip()
+            elif text == "2":
+                text = input("Kauf (3xNVDA oder 3xNVDA@111.2$ [JJJJ-MM-TT]): ").strip()
+            if text.upper() in QUIT_COMMANDS:
+                return 0
+            if not text:
+                continue
+            if adding:
+                item = add_purchase(store, client, *parse_purchase(text))
+                position = item.position
+                print(f"Gespeichert: {position.quantity}x{position.ticker} "
+                      f"@ {format_usd(position.purchase_price)} am {item.purchased}")
+            else:
+                print(evaluate(text, client))
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
-        if not text:
-            continue
-        if text.upper() in QUIT_COMMANDS:
-            return 0
-        try:
-            print(evaluate(text, client))
-        except (ValueError, QuoteError) as error:
-            print(f"Eingabefehler oder Kurs nicht verfügbar: {error}", file=sys.stderr)
+        except ValueError as error:
+            print(f"Eingabefehler: {error}", file=sys.stderr)
+        except (QuoteError, OSError) as error:
+            print(error, file=sys.stderr)
 
 
 if __name__ == "__main__":

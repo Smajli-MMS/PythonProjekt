@@ -1,4 +1,5 @@
 import re
+from datetime import date
 from decimal import Decimal
 
 from position import Position
@@ -30,3 +31,27 @@ def parse_input(text: str) -> str | Position:
     if position.quantity <= 0 or position.purchase_price <= 0:
         raise ValueError("Stückzahl und Kaufpreis müssen größer als null sein.")
     return position
+
+
+def parse_purchase(text: str) -> tuple[str, int, Decimal | None, date]:
+    """Kauf mit optionalem Preis und optionalem Datum im Format JJJJ-MM-TT."""
+    text = re.sub(r"^add\s+", "", text.strip(), flags=re.IGNORECASE)
+    match = re.fullmatch(
+        rf"([0-9]+)\s*X\s*({TICKER})(?:\s*@\s*([0-9]+(?:[.,][0-9]+)?)\$?)?"
+        r"(?:\s+([0-9]{4}-[0-9]{2}-[0-9]{2}))?",
+        text.upper(),
+    )
+    if not match:
+        raise ValueError("Kauf wie 3xNVDA oder 3xNVDA@111.2$ 2026-12-01 eingeben.")
+    count, ticker, price, day = match.groups()
+    quantity = int(count)
+    amount = Decimal(price.replace(",", ".")) if price else None
+    if quantity <= 0 or (amount is not None and amount <= 0):
+        raise ValueError("Stückzahl und Kaufpreis müssen größer als null sein.")
+    today = date.today()
+    purchased = date.fromisoformat(day) if day else today
+    if purchased > today:
+        raise ValueError("Das Kaufdatum liegt in der Zukunft.")
+    if purchased != today and amount is None:
+        raise ValueError("Für frühere Käufe bitte den damaligen Kaufpreis angeben.")
+    return ticker, quantity, amount, purchased
